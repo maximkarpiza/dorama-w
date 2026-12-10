@@ -288,6 +288,12 @@ export default function CatalogPage({
   const pendingRef = useRef(false);
   const searchActiveRef = useRef(false);
   const searchBrokenRef = useRef(false);
+  // Сколько страниц подгрузить вперёд сразу после первого показа.
+  const prefetchRef = useRef(0);
+  // Номер последней полностью загруженной страницы: при уходе со страницы
+  // в память уходит она, а не страница в полёте (иначе возврат пропустит
+  // её карточки, а следующий запрос ушёл бы ещё дальше).
+  const loadedPageRef = useRef(0);
   canLoadMoreRef.current = canLoadMore;
   searchActiveRef.current = searchActive;
   searchBrokenRef.current = searchBroken;
@@ -297,6 +303,10 @@ export default function CatalogPage({
       observerRef.current?.disconnect();
       observerRef.current = null;
       if (!node) return;
+      // Запас в три ряда карточек: следующая страница запрашивается, пока
+      // пользователь ещё не дошёл до конца списка.
+      const card = document.querySelector<HTMLElement>(".grid .poster");
+      const rowH = (card?.offsetHeight ?? 300) + 20;
       const observer = new IntersectionObserver(
         (entries) => {
           if (!entries.some((e) => e.isIntersecting)) return;
@@ -307,9 +317,7 @@ export default function CatalogPage({
           pendingRef.current = true;
           setPage((p) => p + 1);
         },
-        // Запас в полтора экрана: следующая страница запрашивается заранее,
-        // пока пользователь ещё не дошёл до конца списка.
-        { rootMargin: "1200px" },
+        { rootMargin: `${Math.round(rowH * 3)}px` },
       );
       observer.observe(node);
       observerRef.current = observer;
@@ -451,7 +459,11 @@ export default function CatalogPage({
       // Пустой список не запоминаем: первая страница могла ещё не
       // загрузиться или запрос упал — иначе возврат навсегда покажет
       // «Ничего не найдено» без повторного запроса.
-      if (itemsRef.current.length > 0) memoryItems = itemsRef.current;
+      if (itemsRef.current.length === 0) return;
+      memoryItems = itemsRef.current;
+      // В память уходит последняя полностью загруженная страница: список
+      // содержит её карточки, и возврат с прокруткой продолжит с неё.
+      memoryPage = loadedPageRef.current || memoryPage;
     };
   }, []);
 
@@ -514,6 +526,8 @@ export default function CatalogPage({
     prevListKeyRef.current = filterKey;
     itemsRef.current = [];
     pendingRef.current = false;
+    prefetchRef.current = 0;
+    loadedPageRef.current = 0;
     // Новый список начинается с начала — прокрутка возвращается наверх.
     scrollTo(0, true);
   }, [filterKey]);
@@ -587,6 +601,7 @@ export default function CatalogPage({
             preloadPosters(added);
           }
         }
+        loadedPageRef.current = page;
         const total = result.totalPages || 1;
         setTotalPages(total);
         setError(undefined);
@@ -595,6 +610,18 @@ export default function CatalogPage({
         // Поиск показывает все результаты сразу: следующая страница
         // подгружается автоматически, не дожидаясь прокрутки.
         if (searchActive && !exhausted && page < total) {
+          setPage((p) => p + 1);
+        }
+        // Без поиска: после первого показа сразу подгружаем ещё две
+        // страницы — к прокрутке у пользователя уже есть запас карточек.
+        if (first && !searchActive) prefetchRef.current = 2;
+        if (
+          !searchActive &&
+          prefetchRef.current > 0 &&
+          !exhausted &&
+          page < total
+        ) {
+          prefetchRef.current--;
           setPage((p) => p + 1);
         }
       })
